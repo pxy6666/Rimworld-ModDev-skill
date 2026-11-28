@@ -1,0 +1,18 @@
+{
+  "name": "rimworld-moddev",
+  "version": "1.7.0",
+  "description": "RimWorld 1.6/1.7 mod development, migration, story, quest, map, art, sound and Workshop workflows.",
+  "author": {
+    "name": "pxy6666"
+  },
+  "repository": "https://github.com/pxy6666/Rimworld-ModDev-skill",
+  "keywords": [
+    "rimworld",
+    "mod",
+    "skills",
+    "art",
+    "sound",
+    "workshop"
+  ],
+  "skills": "./skills/"
+}

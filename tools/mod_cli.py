@@ -47,7 +47,9 @@ def within(root, path):
 def bundled_skills():
     distribution = Path(__file__).resolve().parents[1]
     source = distribution / 'skills'
-    return source if (source / 'catalog.json').is_file() else distribution / 'basic/skills'
+    if not (source / 'catalog.json').is_file():
+        raise FileNotFoundError(f'Bundled skills catalog missing: {source / "catalog.json"}')
+    return source
 
 def config(root, target=None):
     cfg = dict(schema=1, version='1.6', assemblyName='Mod', sourceDir='Source', languageVersion='7.3', references=[],
@@ -520,10 +522,49 @@ def adopted_artifacts(root, version):
     return result
 
 
+def art_references(root):
+    registry = root / '.local' / 'art-references.json'
+    try:
+        raw = registry.read_text(encoding='utf-8-sig')
+    except FileNotFoundError:
+        return None
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1
+            or not isinstance(data.get('references'), list)):
+        raise ValueError(f'Invalid reference-only art registry: {registry}')
+    paths, hashes = set(), set()
+    for index, entry in enumerate(data['references'], 1):
+        if not isinstance(entry, dict):
+            raise ValueError(f'Invalid art reference #{index}: expected an object')
+        sha256 = entry.get('sha256')
+        if not isinstance(sha256, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', sha256):
+            raise ValueError(f'Invalid art reference #{index}: expected a SHA-256 hash')
+        hashes.add(sha256.lower())
+        if 'path' in entry:
+            path = entry['path']
+            if (not isinstance(path, str) or any(c in path for c in ('\\', ':', '\0'))
+                    or any(part in ('', '.', '..') for part in path.split('/'))):
+                raise ValueError(f'Invalid art reference #{index}: expected a Mod-root relative path with /')
+            paths.add(path.casefold())
+    return paths, hashes
+
+
+def reference_art_conflicts(manifest, references):
+    paths, hashes = references
+    matches = []
+    for path, sha256 in manifest.items():
+        if path.casefold() in paths:
+            matches.append(f'{path} (registered path)')
+        elif sha256 in hashes:
+            matches.append(f'{path} (registered SHA-256 {sha256})')
+    return matches
+
+
 def package(root, cfg, baseline_target=None, baseline_report=None):
     validation = check(root, cfg, delivery='release', baseline_target=baseline_target, baseline_report=baseline_report)
     if not validation['passed']:
         return validation
+    references = art_references(root)
     chosen = {'About', 'Textures', 'Sounds', 'Languages', 'Common', 'Defs', 'Patches', 'Assemblies', cfg['version']}
     meta = ET.parse(root / 'About/About.xml').getroot()
     versions = [(n.text or '').strip() for n in meta.findall('./supportedVersions/li')]
@@ -624,6 +665,13 @@ def package(root, cfg, baseline_target=None, baseline_report=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(receipt['output'], target)
     manifest = {p.relative_to(dest).as_posix(): digest(p) for p in sorted(dest.rglob('*')) if p.is_file()}
+    if references is not None:
+        matches = reference_art_conflicts(manifest, references)
+        if matches:
+            # This staging directory was created by this call. Retain older releases.
+            release_root = within(root, root / '.local' / 'releases')
+            shutil.rmtree(within(release_root, base))
+            raise ValueError('Reference-only art found in staged release: ' + ', '.join(matches))
     for version in versions:
         content = content_reports[version]
         missing = sorted({item['path'] for item in content['files'] if item['path'] not in manifest})
@@ -639,6 +687,8 @@ def package(root, cfg, baseline_target=None, baseline_report=None):
                   targetArtifacts={v: dict(compiled=receipts.get(v), adopted=adopted[v]) for v in versions},
                   targetContent=content_reports,
                   evidence=dict(loadTested=False, runtimeTested=False, published=False))
+    if references is not None:
+        result['referenceArtCheck'] = dict(registeredHashes=len(references[1]), stagedFiles=len(manifest))
     write_json(base / 'release-receipt.json', result)
     return result
 
